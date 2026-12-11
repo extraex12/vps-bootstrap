@@ -51,6 +51,7 @@ echo "==> Installing deployer"
 cat >/usr/local/sbin/vps-deployer <<'__VPS_DEPLOYER__'
 #!/usr/bin/env bash
 # vps-deployer: pulls the private vps-bots repo and installs each bot in bots/<name>/
+# Bots must be MODE=paper (no orders) or MODE=demo (orders on Binance Demo only). Live trading is refused.
 # as a sandboxed systemd unit running under its own user.
 #
 # Installed to /usr/local/sbin/vps-deployer by setup.sh and run as root every
@@ -150,7 +151,10 @@ validate() { # dir name -> echoes error, returns 1 on failure
   local dir=$1 name=$2
   [[ $name =~ ^[a-z0-9][a-z0-9-]{0,22}$ ]] || { ERR="folder name must be lowercase letters, digits, dashes (max 23)"; return 1; }
   [[ ${C[NAME]:-} == "$name" ]] || { ERR="NAME must equal the folder name"; return 1; }
-  [[ ${C[MODE]:-} == paper ]] || { ERR="MODE must be paper (live trading is refused)"; return 1; }
+  [[ ${C[MODE]:-} =~ ^(paper|demo)$ ]] || { ERR="MODE must be paper or demo (live trading is refused)"; return 1; }
+  if [[ ${C[MODE]} == demo ]] && grep -rIlE '//(fapi|dapi)\.binance\.com' --include='*.py' "$dir" >/dev/null 2>&1; then
+    ERR="MODE=demo bot references a live futures endpoint (fapi/dapi.binance.com); refused"; return 1
+  fi
   C[TYPE]=${C[TYPE]:-timer}; C[ENABLED]=${C[ENABLED]:-yes}; C[RUN_ON_DEPLOY]=${C[RUN_ON_DEPLOY]:-no}
   C[TIMEOUT_MIN]=${C[TIMEOUT_MIN]:-15}; C[MEMORY_MAX]=${C[MEMORY_MAX]:-300M}; C[REQUIRES]=${C[REQUIRES]:-}
   [[ ${C[TYPE]} =~ ^(timer|service)$ ]] || { ERR="TYPE must be timer or service"; return 1; }
@@ -247,7 +251,7 @@ for conf in "$REPO_DIR"/bots/*/bot.conf; do
     if [[ ${C[TYPE]} == timer ]]; then svc_type=oneshot; restart=""; timeout="TimeoutStartSec=${C[TIMEOUT_MIN]}min"
     else svc_type=simple; restart=$'Restart=on-failure\nRestartSec=30'; timeout=""; fi
     svc="[Unit]
-Description=Paper bot $name (managed by vps-deployer)
+Description=${C[MODE]} bot $name (managed by vps-deployer)
 Wants=network-online.target
 After=network-online.target
 OnFailure=vb-failure@%n.service
@@ -257,7 +261,7 @@ Type=$svc_type
 User=$user
 Group=$user
 WorkingDirectory=$DATA_ROOT/$user
-Environment=BOT_NAME=$name BOT_DATA_DIR=$DATA_ROOT/$user BOT_MODE=paper PYTHONUNBUFFERED=1
+Environment=BOT_NAME=$name BOT_DATA_DIR=$DATA_ROOT/$user BOT_MODE=${C[MODE]} PYTHONUNBUFFERED=1
 EnvironmentFile=-$SECRETS_DIR/shared.env
 EnvironmentFile=-$SECRETS_DIR/$name.env
 ExecStart=$venv/bin/python $BOT_ROOT/$name/app/${C[ENTRY]}
@@ -281,7 +285,7 @@ WantedBy=multi-user.target"
     write_if_changed "$UNIT_DIR/$unit.service" "$svc"
     if [[ ${C[TYPE]} == timer ]]; then
       write_if_changed "$UNIT_DIR/$unit.timer" "[Unit]
-Description=Schedule for paper bot $name
+Description=Schedule for ${C[MODE]} bot $name
 
 [Timer]
 OnCalendar=${C[SCHEDULE]}
@@ -380,7 +384,7 @@ chmod 755 /usr/local/sbin/vps-deployer /usr/local/sbin/vps-notify /usr/local/sbi
 
 cat >/etc/systemd/system/vps-deployer.service <<'EOF'
 [Unit]
-Description=Pull vps-bots repo and deploy paper bots
+Description=Pull vps-bots repo and deploy paper/demo bots
 Wants=network-online.target
 After=network-online.target
 
